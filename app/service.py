@@ -1,7 +1,9 @@
 import threading
+from contextlib import nullcontext
 from typing import List, Optional
-from sqlalchemy.orm import joinedload
-from app.exceptions import DomainRuleError, NotFoundError, ValidationError
+from sqlalchemy import text
+from sqlalchemy.orm import Session, selectinload
+from app.exceptions import DomainRuleError, ForbiddenError, NotFoundError, ValidationError
 from app.models import (
     RentalModel,
     ScooterModel,
@@ -13,12 +15,43 @@ from app.repository import SqlAlchemyRepository
 
 
 class RentalService:
-    _lock = threading.RLock()
+    _sqlite_lock = threading.RLock()
 
     def __init__(self, repository: SqlAlchemyRepository):
         self._repo = repository
+        with repository.session_factory() as session:
+            self._lock = self._sqlite_lock if session.get_bind().dialect.name == "sqlite" else nullcontext()
 
-    def create_user(self, name: str, user_type: str = "regular") -> UserModel:
+    @staticmethod
+    def _locked_scooter(session: Session, scooter_id: int) -> ScooterModel:
+        scooter = (
+            session.query(ScooterModel)
+            .options(selectinload(ScooterModel.current_user))
+            .filter(ScooterModel.id == scooter_id)
+            .with_for_update()
+            .first()
+        )
+        if scooter is None:
+            raise NotFoundError(f"Самокат с ID {scooter_id} не найден.")
+        return scooter
+
+    @staticmethod
+    def _locked_user(session: Session, user_id: int) -> UserModel:
+        user = (
+            session.query(UserModel)
+            .options(selectinload(UserModel.rented_scooters))
+            .filter(UserModel.id == user_id)
+            .with_for_update()
+            .first()
+        )
+        if user is None:
+            raise NotFoundError(f"Пользователь с ID {user_id} не найден.")
+        return user
+
+    def create_user(
+        self, name: str, user_type: str = "regular", *,
+        login: Optional[str] = None, password_hash: Optional[str] = None, role: str = "user",
+    ) -> UserModel:
         if not isinstance(name, str) or not name.strip():
             raise ValidationError("Имя пользователя должно быть непустой строкой.")
 
@@ -35,6 +68,9 @@ class RentalService:
             )
 
         user = create_user_instance(user_id=None, name=name.strip(), user_type=clean_type)
+        user.login = login
+        user.password_hash = password_hash
+        user.role = role
         return self._repo.save_user(user)
 
     def get_user(self, user_id: int) -> UserModel:
@@ -75,15 +111,7 @@ class RentalService:
         with self._lock:
             with self._repo.session_factory() as session:
                 with session.begin():
-                    user = (
-                        session.query(UserModel)
-                        .with_for_update()
-                        .options(joinedload(UserModel.rented_scooters))
-                        .filter(UserModel.id == user_id)
-                        .first()
-                    )
-                    if not user:
-                        raise NotFoundError(f"Пользователь с ID {user_id} не найден.")
+                    user = self._locked_user(session, user_id)
 
                     if clean_type is not None and clean_type != user.user_type:
                         max_allowed = 3 if clean_type == "vip" else 1
@@ -97,18 +125,19 @@ class RentalService:
                     if clean_name is not None:
                         user.name = clean_name
 
-                session.refresh(user)
+                    session.flush()
+                    session.refresh(user)
                 return user
 
     def delete_user(self, user_id: int) -> None:
-        with self._lock:
-            user = self.get_user(user_id)
+        with self._lock, self._repo.session_factory.begin() as session:
+            user = self._locked_user(session, user_id)
             if user.rented_scooter_ids:
                 raise DomainRuleError(
                     f"Нельзя удалить пользователя с ID {user_id}, пока за ним числятся "
                     f"арендованные самокаты: {user.rented_scooter_ids}."
                 )
-            self._repo.delete_user_by_id(user_id)
+            session.delete(user)
 
     def create_scooter(self, model: str, charge_level: int = 100) -> ScooterModel:
         if not isinstance(model, str) or not model.strip():
@@ -168,15 +197,7 @@ class RentalService:
         with self._lock:
             with self._repo.session_factory() as session:
                 with session.begin():
-                    scooter = (
-                        session.query(ScooterModel)
-                        .with_for_update()
-                        .options(joinedload(ScooterModel.current_user))
-                        .filter(ScooterModel.id == scooter_id)
-                        .first()
-                    )
-                    if not scooter:
-                        raise NotFoundError(f"Самокат с ID {scooter_id} не найден.")
+                    scooter = self._locked_scooter(session, scooter_id)
 
                     if scooter.status == ScooterStatus.RENTED.value and clean_charge is not None:
                         raise DomainRuleError(
@@ -195,45 +216,30 @@ class RentalService:
                             else:
                                 scooter.status = ScooterStatus.AVAILABLE.value
 
-                session.refresh(scooter)
+                    session.flush()
+                    session.refresh(scooter)
                 return scooter
 
     def delete_scooter(self, scooter_id: int) -> None:
-        with self._lock:
-            scooter = self.get_scooter(scooter_id)
+        with self._lock, self._repo.session_factory.begin() as session:
+            scooter = self._locked_scooter(session, scooter_id)
             if scooter.status == ScooterStatus.RENTED.value:
                 raise DomainRuleError(
                     f"Нельзя удалить самокат с ID {scooter_id}, так как он сейчас находится в аренде."
                 )
-            self._repo.delete_scooter_by_id(scooter_id)
+            session.delete(scooter)
 
     def rent_scooter(self, scooter_id: int, user_id: int) -> ScooterModel:
         with self._lock:
             with self._repo.session_factory() as session:
                 with session.begin():
-                    scooter = (
-                        session.query(ScooterModel)
-                        .with_for_update()
-                        .options(joinedload(ScooterModel.current_user))
-                        .filter(ScooterModel.id == scooter_id)
-                        .first()
-                    )
-                    if not scooter:
-                        raise NotFoundError(f"Самокат с ID {scooter_id} не найден.")
+                    scooter = self._locked_scooter(session, scooter_id)
 
-                    user = (
-                        session.query(UserModel)
-                        .with_for_update()
-                        .options(joinedload(UserModel.rented_scooters))
-                        .filter(UserModel.id == user_id)
-                        .first()
-                    )
-                    if not user:
-                        raise NotFoundError(f"Пользователь с ID {user_id} не найден.")
+                    user = self._locked_user(session, user_id)
 
                     if scooter.status == ScooterStatus.RENTED.value:
                         raise DomainRuleError(
-                            f"Самокат №{scooter_id} уже арендован другим пользователем (ID {scooter.current_user_id}).",
+                            f"Самокат №{scooter_id} уже арендован.",
                             status_code=409,
                         )
                     if scooter.status == ScooterStatus.MAINTENANCE.value:
@@ -269,31 +275,29 @@ class RentalService:
                     )
                     session.add(rental)
 
-                session.refresh(scooter)
+                    session.flush()
+                    session.refresh(scooter)
                 return scooter
 
-    def return_scooter(self, scooter_id: int, battery_used: int = 10) -> ScooterModel:
+    def return_scooter(
+        self, scooter_id: int, battery_used: int = 10, *, owner_id: Optional[int] = None,
+    ) -> ScooterModel:
         if not isinstance(battery_used, (int, float)) or isinstance(battery_used, bool) or battery_used < 0:
             raise ValidationError("Расход батареи (battery_used) должен быть неотрицательным числом.")
 
         with self._lock:
             with self._repo.session_factory() as session:
                 with session.begin():
-                    scooter = (
-                        session.query(ScooterModel)
-                        .with_for_update()
-                        .options(joinedload(ScooterModel.current_user))
-                        .filter(ScooterModel.id == scooter_id)
-                        .first()
-                    )
-                    if not scooter:
-                        raise NotFoundError(f"Самокат с ID {scooter_id} не найден.")
+                    scooter = self._locked_scooter(session, scooter_id)
 
                     if scooter.status != ScooterStatus.RENTED.value:
                         raise DomainRuleError(
                             f"Самокат №{scooter_id} не находится в аренде (текущий статус: '{scooter.status}').",
                             status_code=409,
                         )
+
+                    if owner_id is not None and scooter.current_user_id != owner_id:
+                        raise ForbiddenError()
 
                     rental = (
                         session.query(RentalModel)
@@ -312,7 +316,8 @@ class RentalService:
                     else:
                         scooter.status = ScooterStatus.AVAILABLE.value
 
-                session.refresh(scooter)
+                    session.flush()
+                    session.refresh(scooter)
                 return scooter
 
     def charge_scooter(self, scooter_id: int, amount: int = 50) -> ScooterModel:
@@ -322,15 +327,7 @@ class RentalService:
         with self._lock:
             with self._repo.session_factory() as session:
                 with session.begin():
-                    scooter = (
-                        session.query(ScooterModel)
-                        .with_for_update()
-                        .options(joinedload(ScooterModel.current_user))
-                        .filter(ScooterModel.id == scooter_id)
-                        .first()
-                    )
-                    if not scooter:
-                        raise NotFoundError(f"Самокат с ID {scooter_id} не найден.")
+                    scooter = self._locked_scooter(session, scooter_id)
 
                     if scooter.status == ScooterStatus.RENTED.value:
                         raise DomainRuleError(
@@ -342,19 +339,23 @@ class RentalService:
                     if scooter.status == ScooterStatus.MAINTENANCE.value and scooter.charge_level >= 20:
                         scooter.status = ScooterStatus.AVAILABLE.value
 
-                session.refresh(scooter)
+                    session.flush()
+                    session.refresh(scooter)
                 return scooter
 
-    def list_rentals(self) -> List[RentalModel]:
-        return self._repo.find_all_rentals()
+    def list_rentals(self, user_id: Optional[int] = None) -> List[RentalModel]:
+        return self._repo.find_all_rentals(user_id)
 
     def seed_initial_data_if_empty(self) -> None:
-        with self._repo.session_factory() as session:
-            has_users = session.query(UserModel).first() is not None
-            has_scooters = session.query(ScooterModel).first() is not None
-            if not has_users and not has_scooters:
-                self.create_user(name="Иван Иванов", user_type="regular")
-                self.create_user(name="Анна Смирнова", user_type="vip")
-                self.create_scooter(model="Ninebot KickScooter Max", charge_level=90)
-                self.create_scooter(model="Xiaomi Electric Scooter 4 Pro", charge_level=75)
-                self.create_scooter(model="Kugoo Kirin M4", charge_level=10)
+        with self._lock, self._repo.session_factory.begin() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                session.execute(text("SELECT pg_advisory_xact_lock(934192202)"))
+            if session.query(UserModel).first() or session.query(ScooterModel).first():
+                return
+            session.add_all([
+                create_user_instance(None, "Иван Иванов", "regular"),
+                create_user_instance(None, "Анна Смирнова", "vip"),
+                ScooterModel(model="Ninebot KickScooter Max", charge_level=90, status="available"),
+                ScooterModel(model="Xiaomi Electric Scooter 4 Pro", charge_level=75, status="available"),
+                ScooterModel(model="Kugoo Kirin M4", charge_level=10, status="maintenance"),
+            ])
