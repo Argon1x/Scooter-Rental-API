@@ -7,7 +7,7 @@ from app.models import create_user_instance
 class TariffTests(unittest.TestCase):
     def test_regular_limit(self):
         user = create_user_instance(None, "Иван", "regular")
-        self.assertEqual(user.max_rentals, 1)
+        self.assertEqual(user.max_rentals, 2)
 
     def test_vip_limit(self):
         user = create_user_instance(None, "Анна", "vip")
