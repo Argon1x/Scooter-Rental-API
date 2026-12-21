@@ -1,9 +1,14 @@
 from enum import Enum
 from typing import Any, Dict, List, Optional
-from sqlalchemy import Column, ForeignKey, Integer, String
+from sqlalchemy import CheckConstraint, Column, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import relationship
 from app.database import Base
 from app.exceptions import ValidationError
+
+
+class UserRole(str, Enum):
+    USER = "user"
+    ADMIN = "admin"
 
 
 class ScooterStatus(str, Enum):
@@ -23,10 +28,22 @@ class UserTypeMeta(type):
 
 class UserModel(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("login", name="uq_users_login"),
+        CheckConstraint("role IN ('user', 'admin')", name="ck_users_role"),
+        CheckConstraint(
+            "(login IS NULL AND password_hash IS NULL AND role = 'user') OR "
+            "(login IS NOT NULL AND password_hash IS NOT NULL)",
+            name="ck_users_credentials",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True, index=True)
     name = Column(String, nullable=False)
     user_type = Column(String, nullable=False, default="regular")
+    login = Column(String(32), nullable=True)
+    password_hash = Column(String(255), nullable=True)
+    role = Column(String(10), nullable=False, default=UserRole.USER.value, server_default="user")
 
     rented_scooters = relationship(
         "ScooterModel",
@@ -77,6 +94,8 @@ class UserModel(Base):
         return {
             "id": self.id,
             "name": self.name,
+            "login": self.login,
+            "role": self.role,
             "user_type": self.user_type,
             "max_rentals": self.max_rentals,
             "rented_scooter_ids": self.rented_scooter_ids,
@@ -133,15 +152,16 @@ class ScooterModel(Base):
     )
     rentals = relationship("RentalModel", back_populates="scooter")
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self, viewer: Optional[UserModel] = None) -> Dict[str, Any]:
+        reveal_owner = viewer is None or viewer.role == UserRole.ADMIN.value or viewer.id == self.current_user_id
         data = {
             "id": self.id,
             "model": self.model,
             "charge_level": self.charge_level,
             "status": self.status,
-            "current_user_id": self.current_user_id,
+            "current_user_id": self.current_user_id if reveal_owner else None,
         }
-        if "current_user" in self.__dict__ and self.current_user is not None:
+        if reveal_owner and "current_user" in self.__dict__ and self.current_user is not None:
             data["current_user"] = {
                 "id": self.current_user.id,
                 "name": self.current_user.name,
@@ -154,6 +174,7 @@ class ScooterModel(Base):
 
 class RentalModel(Base):
     __tablename__ = "rentals"
+    __table_args__ = (Index("ix_rentals_user_id", "user_id"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

@@ -1,179 +1,91 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-BASE_URL="http://localhost:8080"
+BASE_URL="${BASE_URL:-http://127.0.0.1:8080}"
+ADMIN_LOGIN="${ADMIN_LOGIN:?Укажите логин тестового администратора}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:?Укажите пароль тестового администратора}"
 
-echo "=== 1. Проверка работы сервиса GET /ping ==="
-curl -i -X GET "${BASE_URL}/ping"
-echo ""
+case "$BASE_URL" in
+    http://127.0.0.1:*|http://localhost:*|https://*) ;;
+    *) echo "Для HTTP Basic нужен localhost или HTTPS." >&2; exit 1 ;;
+esac
 
-echo "=== 2. Ошибка метода POST /ping ==="
-curl -i -X POST "${BASE_URL}/ping"
-echo ""
+result=$(mktemp)
+trap 'rm -f "$result"' EXIT
+scenario=$(python3 -c 'import secrets; print(secrets.token_hex(4))')
+password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+a="test-a-$scenario"
+b="test-b-$scenario"
 
-echo "=== 3. Информация о сервисе GET / ==="
-curl -i -X GET "${BASE_URL}/"
-echo ""
+expect() {
+    local expected="$1" method="$2" uri="$3" login="${4:-}" secret="${5:-}" data="${6:-}"
+    local args=(-sS --max-time 20 -X "$method" -o "$result" -w "%{http_code}")
+    if [[ -n "$login" ]]; then args+=(--user "$login:$secret"); fi
+    if [[ -n "$data" ]]; then args+=(-H "Content-Type: application/json" -d "$data"); fi
+    local actual
+    actual=$(curl "${args[@]}" "$BASE_URL$uri")
+    if [[ "$actual" != "$expected" ]]; then
+        printf '%s %s: ожидался %s, получен %s\n' "$method" "$uri" "$expected" "$actual" >&2
+        cat "$result" >&2
+        exit 1
+    fi
+    printf '%s %s %s\n' "$actual" "$method" "$uri"
+}
 
-echo "=== 4. Список пользователей GET /api/users ==="
-curl -i -X GET "${BASE_URL}/api/users"
-echo ""
+json_id() {
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <"$result"
+}
 
-echo "=== 5. Фильтрация пользователей по VIP GET /api/users?type=vip ==="
-curl -i -X GET "${BASE_URL}/api/users?type=vip"
-echo ""
-
-echo "=== 6. Создание пользователя POST /api/users ==="
-curl -i -X POST "${BASE_URL}/api/users" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Дмитрий Кузнецов", "user_type": "regular"}'
-echo ""
-
-echo "=== 7. Ошибка: пустое имя пользователя ==="
-curl -i -X POST "${BASE_URL}/api/users" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "", "user_type": "regular"}'
-echo ""
-
-echo "=== 8. Ошибка: неизвестный тариф ==="
-curl -i -X POST "${BASE_URL}/api/users" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Тест", "user_type": "super_vip"}'
-echo ""
-
-echo "=== 9. Ошибка: тариф null ==="
-curl -i -X POST "${BASE_URL}/api/users" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Тест", "user_type": null}'
-echo ""
-
-echo "=== 10. Получение пользователя по ID ==="
-curl -i -X GET "${BASE_URL}/api/users/1"
-echo ""
-
-echo "=== 11. Ошибка: несуществующий пользователь ==="
-curl -i -X GET "${BASE_URL}/api/users/999"
-echo ""
-
-echo "=== 12. Обновление имени пользователя ==="
-curl -i -X PUT "${BASE_URL}/api/users/1" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Иван Петрович Иванов"}'
-echo ""
-
-echo "=== 13. Список самокатов GET /api/scooters ==="
-curl -i -X GET "${BASE_URL}/api/scooters"
-echo ""
-
-echo "=== 14. Фильтрация доступных самокатов ==="
-curl -i -X GET "${BASE_URL}/api/scooters?status=available"
-echo ""
-
-echo "=== 15. Фильтрация по минимальному заряду ==="
-curl -i -X GET "${BASE_URL}/api/scooters?min_charge=80"
-echo ""
-
-echo "=== 16. Создание нового самоката ==="
-curl -i -X POST "${BASE_URL}/api/scooters" \
-  -H "Content-Type: application/json" \
-  -d '{"model": "Whoosh S1", "charge_level": 85}'
-echo ""
-
-echo "=== 17. Ошибка: заряд больше 100 ==="
-curl -i -X POST "${BASE_URL}/api/scooters" \
-  -H "Content-Type: application/json" \
-  -d '{"model": "Broken", "charge_level": 150}'
-echo ""
-
-echo "=== 18. Получение самоката по ID ==="
-curl -i -X GET "${BASE_URL}/api/scooters/1"
-echo ""
-
-echo "=== 19. Аренда самоката 1 пользователем 1 ==="
-curl -i -X POST "${BASE_URL}/api/scooters/1/rent" \
-  -H "Content-Type: application/json" \
-  -d '{"user_id": 1}'
-echo ""
-
-echo "=== 20. Ошибка: изменение заряда у самоката в поездке ==="
-curl -i -X PUT "${BASE_URL}/api/scooters/1" \
-  -H "Content-Type: application/json" \
-  -d '{"charge_level": 95}'
-echo ""
-
-echo "=== 21. Ошибка: повторная аренда уже занятого самоката ==="
-curl -i -X POST "${BASE_URL}/api/scooters/1/rent" \
-  -H "Content-Type: application/json" \
-  -d '{"user_id": 2}'
-echo ""
-
-echo "=== 22. Ошибка: превышение лимита аренд для regular (максимум 1) ==="
-curl -i -X POST "${BASE_URL}/api/scooters/2/rent" \
-  -H "Content-Type: application/json" \
-  -d '{"user_id": 1}'
-echo ""
-
-echo "=== 23. Ошибка: аренда разряженного самоката (< 20%) ==="
-curl -i -X POST "${BASE_URL}/api/scooters/3/rent" \
-  -H "Content-Type: application/json" \
-  -d '{"user_id": 2}'
-echo ""
-
-echo "=== 24. Ошибка: удаление пользователя с активной арендой ==="
-curl -i -X DELETE "${BASE_URL}/api/users/1"
-echo ""
-
-echo "=== 25. Ошибка: удаление самоката в аренде ==="
-curl -i -X DELETE "${BASE_URL}/api/scooters/1"
-echo ""
-
-echo "=== 26. Возврат самоката 1 ==="
-curl -i -X POST "${BASE_URL}/api/scooters/1/return" \
-  -H "Content-Type: application/json" \
-  -d '{"battery_used": 20}'
-echo ""
-
-echo "=== 27. Ошибка: возврат неарендованного самоката ==="
-curl -i -X POST "${BASE_URL}/api/scooters/1/return" \
-  -H "Content-Type: application/json" \
-  -d '{"battery_used": 5}'
-echo ""
-
-echo "=== 28. Зарядка разряженного самоката ==="
-curl -i -X POST "${BASE_URL}/api/scooters/3/charge" \
-  -H "Content-Type: application/json" \
-  -d '{"amount": 50}'
-echo ""
-
-echo "=== 29. Ошибка: отрицательное значение зарядки ==="
-curl -i -X POST "${BASE_URL}/api/scooters/3/charge" \
-  -H "Content-Type: application/json" \
-  -d '{"amount": -10}'
-echo ""
-
-echo "=== 30. Ошибка: невалидный JSON ==="
-curl -i -X POST "${BASE_URL}/api/users" \
-  -H "Content-Type: application/json" \
-  -d '{invalid_json}'
-echo ""
-
-echo "=== 31. Несуществующий эндпоинт ==="
-curl -i -X GET "${BASE_URL}/api/unknown"
-echo ""
-
-echo "=== 32. Удаление пользователя 3 ==="
-curl -i -X DELETE "${BASE_URL}/api/users/3"
-echo ""
-
-echo "=== 33. Ошибка атомарности: неверный тариф при обновлении ==="
-curl -i -X PUT "${BASE_URL}/api/users/1" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Некорректная Попытка", "user_type": "bad_type"}'
-echo ""
-
-echo "=== 34. Проверка: имя пользователя не изменилось после ошибки ==="
-curl -i -X GET "${BASE_URL}/api/users/1"
-echo ""
-
-echo "=== 35. История и журнал аренд GET /api/rentals ==="
-curl -i -X GET "${BASE_URL}/api/rentals"
-echo ""
+expect 200 GET /ping
+expect 200 GET /
+expect 401 GET /api/users/me
+expect 401 GET /api/scooters
+expect 401 GET /api/rentals
+expect 200 POST /api/auth/login "$ADMIN_LOGIN" "$ADMIN_PASSWORD"
+expect 400 POST /api/users "" "" "{\"name\":\"Проверка\",\"login\":\"$a\",\"password\":\"$password\",\"role\":\"admin\"}"
+expect 201 POST /api/users "" "" "{\"name\":\"Анна\",\"login\":\"$a\",\"password\":\"$password\"}"
+aid=$(json_id)
+expect 201 POST /api/users "" "" "{\"name\":\"Борис\",\"login\":\"$b\",\"password\":\"$password\"}"
+bid=$(json_id)
+expect 409 POST /api/users "" "" "{\"name\":\"Другой\",\"login\":\"$a\",\"password\":\"$password\"}"
+expect 401 POST /api/auth/login "$a" "wrong-demo-password"
+expect 200 GET /api/users/me "$a" "$password"
+expect 403 GET /api/users "$a" "$password"
+expect 200 GET /api/users "$ADMIN_LOGIN" "$ADMIN_PASSWORD"
+expect 403 GET "/api/users/$aid" "$b" "$password"
+expect 403 PUT "/api/users/$aid" "$b" "$password" '{"name":"Другое имя"}'
+expect 403 DELETE "/api/users/$aid" "$b" "$password"
+expect 400 PUT "/api/users/$aid" "$a" "$password" '{"role":"admin","name":"Другое имя"}'
+expect 400 PUT "/api/users/$aid" "$a" "$password" '{"user_type":null,"name":"Другое имя"}'
+expect 200 GET "/api/users/$aid" "$a" "$password"
+python3 -c 'import json,sys; u=json.load(sys.stdin); assert (u["name"],u["role"])==("Анна","user")' <"$result"
+expect 403 POST /api/scooters "$a" "$password" '{"model":"Max","charge_level":30}'
+expect 201 POST /api/scooters "$ADMIN_LOGIN" "$ADMIN_PASSWORD" "{\"model\":\"Test Max $scenario\",\"charge_level\":30}"
+sid=$(json_id)
+scooter="/api/scooters/$sid"
+expect 403 PUT "$scooter" "$a" "$password" '{"charge_level":50}'
+expect 403 DELETE "$scooter" "$a" "$password"
+expect 403 POST "$scooter/charge" "$a" "$password" '{"amount":50}'
+expect 403 POST "$scooter/rent" "$a" "$password" "{\"user_id\":$bid}"
+expect 200 POST "$scooter/rent" "$a" "$password" '{}'
+expect 200 GET "$scooter" "$b" "$password"
+python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["status"]=="rented" and s["current_user"] is None and s["current_user_id"] is None' <"$result"
+expect 403 POST "$scooter/return" "$b" "$password" '{"battery_used":15}'
+expect 409 PUT "$scooter" "$ADMIN_LOGIN" "$ADMIN_PASSWORD" '{"charge_level":8,"model":"Другая модель"}'
+expect 422 DELETE "$scooter" "$ADMIN_LOGIN" "$ADMIN_PASSWORD"
+expect 422 DELETE "/api/users/$aid" "$a" "$password"
+expect 200 GET /api/rentals "$b" "$password"
+python3 -c 'import json,sys; assert not json.load(sys.stdin)' <"$result"
+expect 200 GET /api/rentals "$a" "$password"
+rid=$(python3 -c 'import json,sys; r,=json.load(sys.stdin); assert r["status"]=="active"; print(r["id"])' <"$result")
+expect 200 POST "$scooter/return" "$a" "$password" '{"battery_used":11}'
+python3 -c 'import json,sys; s=json.load(sys.stdin)["scooter"]; assert (s["charge_level"],s["status"])==(19,"maintenance")' <"$result"
+expect 200 POST "$scooter/charge" "$ADMIN_LOGIN" "$ADMIN_PASSWORD" '{"amount":1}'
+python3 -c 'import json,sys; s=json.load(sys.stdin)["scooter"]; assert (s["charge_level"],s["status"])==(20,"available")' <"$result"
+expect 200 DELETE "$scooter" "$ADMIN_LOGIN" "$ADMIN_PASSWORD"
+expect 200 DELETE "/api/users/$aid" "$a" "$password"
+expect 200 DELETE "/api/users/$bid" "$b" "$password"
+expect 401 GET /api/users/me "$a" "$password"
+expect 200 GET /api/rentals "$ADMIN_LOGIN" "$ADMIN_PASSWORD"
+python3 -c 'import json,sys; rows=json.load(sys.stdin); r=next(r for r in rows if r["id"]==int(sys.argv[1])); assert (r["user_id"],r["scooter_id"],r["user_name"],r["scooter_model"],r["status"],r["battery_used"])==(None,None,"Анна","Test Max "+sys.argv[2],"completed",11)' "$rid" "$scenario" <"$result"
+echo "Все сценарии пройдены."

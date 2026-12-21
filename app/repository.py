@@ -1,5 +1,5 @@
 from typing import List, Optional
-from sqlalchemy.orm import Session, joinedload, sessionmaker
+from sqlalchemy.orm import joinedload, sessionmaker
 from app.models import RentalModel, ScooterModel, UserModel
 
 
@@ -17,6 +17,10 @@ class SqlAlchemyRepository:
                 session.add(user)
             session.refresh(user)
             return user
+
+    def find_user_by_login(self, login: str) -> Optional[UserModel]:
+        with self._session_factory() as session:
+            return session.query(UserModel).filter(UserModel.login == login).one_or_none()
 
     def find_user_by_id(self, user_id: int) -> Optional[UserModel]:
         with self._session_factory() as session:
@@ -73,16 +77,18 @@ class SqlAlchemyRepository:
                 if scooter:
                     session.delete(scooter)
 
-    def find_all_rentals(self) -> List[RentalModel]:
+    def find_all_rentals(self, user_id: Optional[int] = None) -> List[RentalModel]:
         with self._session_factory() as session:
-            return (
+            query = (
                 session.query(RentalModel)
                 .options(
                     joinedload(RentalModel.user),
                     joinedload(RentalModel.scooter),
                 )
-                .all()
             )
+            if user_id is not None:
+                query = query.filter(RentalModel.user_id == user_id)
+            return query.order_by(RentalModel.id).all()
 
 
 InMemoryRepository = SqlAlchemyRepository

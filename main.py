@@ -8,6 +8,7 @@ import uvicorn
 from app.database import run_migrations
 from app.dependencies import get_service
 from app.exceptions import AppException
+from app.routers.auth import router as auth_router
 from app.routers.rentals import router as rentals_router
 from app.routers.scooters import router as scooters_router
 from app.routers.users import router as users_router
@@ -25,8 +26,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Scooter Rental Service",
-    description="HTTP-сервис аренды электросамокатов для Задания 3",
-    version="3.0.0",
+    description="HTTP-сервис аренды электросамокатов для Задания 4",
+    version="4.0.0",
     lifespan=lifespan,
 )
 
@@ -71,6 +72,14 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
+@app.middleware("http")
+async def prevent_personal_data_caching(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.get("/ping")
 def ping():
     return {"message": "pong"}
@@ -80,11 +89,12 @@ def ping():
 def root():
     return {
         "service": "Scooter Rental Service",
-        "version": "3.0.0",
+        "version": "4.0.0",
         "docs_url": "/docs",
     }
 
 
+app.include_router(auth_router, prefix="/api/auth", tags=["Auth"])
 app.include_router(users_router, prefix="/api/users", tags=["Users"])
 app.include_router(scooters_router, prefix="/api/scooters", tags=["Scooters"])
 app.include_router(rentals_router, prefix="/api/rentals", tags=["Rentals"])
@@ -95,4 +105,4 @@ if __name__ == "__main__":
         port = int(port_str)
     except ValueError:
         port = 8080
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)
+    uvicorn.run("main:app", host=os.getenv("HOST", "127.0.0.1"), port=port, reload=False)

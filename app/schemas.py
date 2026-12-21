@@ -1,32 +1,47 @@
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 
-class UserCreateRequest(BaseModel):
+class WriteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class UserCreateRequest(WriteRequest):
     name: str = Field(..., min_length=1)
+    login: str = Field(..., min_length=3, max_length=32)
+    password: SecretStr = Field(..., min_length=8, max_length=128)
     user_type: str = Field(default="regular")
 
 
-class UserUpdateRequest(BaseModel):
+class UserUpdateRequest(WriteRequest):
     name: Optional[str] = Field(default=None, min_length=1)
     user_type: Optional[str] = Field(default=None)
+
+    @field_validator("user_type")
+    @classmethod
+    def validate_type(cls, value):
+        if value is None:
+            raise ValueError("Поле 'user_type' не может быть null.")
+        return value
 
 
 class UserResponse(BaseModel):
     id: int
     name: str
+    login: Optional[str] = None
+    role: str
     user_type: str
     max_rentals: int
     rented_scooter_ids: List[int]
     rented_scooters: Optional[List[Dict[str, Any]]] = None
 
 
-class ScooterCreateRequest(BaseModel):
+class ScooterCreateRequest(WriteRequest):
     model: str = Field(..., min_length=1)
     charge_level: int = Field(default=100, ge=0, le=100)
 
 
-class ScooterUpdateRequest(BaseModel):
+class ScooterUpdateRequest(WriteRequest):
     model: Optional[str] = Field(default=None, min_length=1)
     charge_level: Optional[int] = Field(default=None, ge=0, le=100)
 
@@ -50,15 +65,15 @@ class RentalResponse(BaseModel):
     scooter_model: Optional[str] = None
 
 
-class RentRequest(BaseModel):
-    user_id: int = Field(..., gt=0)
+class RentRequest(WriteRequest):
+    user_id: Optional[int] = Field(default=None, gt=0)
 
 
-class ReturnRequest(BaseModel):
+class ReturnRequest(WriteRequest):
     battery_used: int = Field(default=10, ge=0)
 
 
-class ChargeRequest(BaseModel):
+class ChargeRequest(WriteRequest):
     amount: int = Field(default=50, gt=0)
 
 

@@ -1,9 +1,8 @@
 import unittest
-from sqlalchemy import create_engine, event
+from sqlalchemy import event
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from tests.isolated import isolated_engine
 import app.dependencies as deps
-from app.database import Base
 from app.exceptions import DomainRuleError, NotFoundError
 from app.models import RentalModel, ScooterModel, ScooterStatus, UserModel
 from app.repository import SqlAlchemyRepository
@@ -13,12 +12,7 @@ from app.service import RentalService
 class TestDatabaseRequirements(unittest.TestCase):
 
     def setUp(self):
-        self.engine = create_engine(
-            "sqlite:///:memory:",
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
-        Base.metadata.create_all(self.engine)
+        self.engine = isolated_engine(self)
         self.session_factory = sessionmaker(
             autocommit=False,
             autoflush=False,
@@ -27,11 +21,10 @@ class TestDatabaseRequirements(unittest.TestCase):
         )
         self.repository = SqlAlchemyRepository(session_factory=self.session_factory)
         self.service = RentalService(repository=self.repository)
+        self.addCleanup(setattr, deps, "_repository", deps._repository)
+        self.addCleanup(setattr, deps, "_service", deps._service)
         deps._repository = self.repository
         deps._service = self.service
-
-    def tearDown(self):
-        Base.metadata.drop_all(self.engine)
 
     def test_related_objects_lifecycle_and_history(self):
         user = self.service.create_user("Дмитрий", "regular")
