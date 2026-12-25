@@ -1,9 +1,6 @@
 import unittest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-import app.dependencies as deps
-from app.database import Base
+from tests.isolated import isolated_engine
 from app.exceptions import DomainRuleError, NotFoundError, ValidationError
 from app.models import RegularUser, ScooterStatus, VipUser
 from app.repository import SqlAlchemyRepository
@@ -13,17 +10,10 @@ from app.service import RentalService
 class TestRentalService(unittest.TestCase):
 
     def setUp(self):
-        engine = create_engine(
-            "sqlite:///:memory:",
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
-        Base.metadata.create_all(engine)
+        engine = isolated_engine(self)
         self.session_factory = sessionmaker(autocommit=False, autoflush=False, expire_on_commit=False, bind=engine)
         self.repository = SqlAlchemyRepository(session_factory=self.session_factory)
         self.service = RentalService(repository=self.repository)
-        deps._repository = self.repository
-        deps._service = self.service
 
     def test_create_and_get_user(self):
         user = self.service.create_user("Алексей", "regular")
@@ -119,7 +109,7 @@ class TestRentalService(unittest.TestCase):
         rented = self.service.rent_scooter(scooter.id, user.id)
         self.assertEqual(rented.status, ScooterStatus.RENTED)
         self.assertEqual(rented.current_user_id, user.id)
-        self.assertIn(scooter.id, user.rented_scooter_ids)
+        self.assertIn(scooter.id, self.service.get_user(user.id).rented_scooter_ids)
 
     def test_regular_user_cannot_rent_more_than_one_scooter(self):
         user = self.service.create_user("Иван", "regular")
@@ -141,7 +131,7 @@ class TestRentalService(unittest.TestCase):
         self.service.rent_scooter(s1.id, vip.id)
         self.service.rent_scooter(s2.id, vip.id)
         self.service.rent_scooter(s3.id, vip.id)
-        self.assertEqual(len(vip.rented_scooter_ids), 3)
+        self.assertEqual(len(self.service.get_user(vip.id).rented_scooter_ids), 3)
 
         with self.assertRaises(DomainRuleError):
             self.service.rent_scooter(s4.id, vip.id)
@@ -163,6 +153,18 @@ class TestRentalService(unittest.TestCase):
         with self.assertRaises(DomainRuleError):
             self.service.rent_scooter(scooter.id, user.id)
 
+    def test_invalid_consumption_leaves_trip_active(self):
+        user = self.service.create_user("Alice")
+        scooter = self.service.create_scooter("Max", 40)
+        self.service.rent_scooter(scooter.id, user.id)
+        for value in (True, 1.5, 101, 2147483648):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                self.service.return_scooter(scooter.id, value)
+        with self.assertRaises(DomainRuleError):
+            self.service.return_scooter(scooter.id, 41)
+        returned = self.service.return_scooter(scooter.id, 0)
+        self.assertEqual(returned.charge_level, 40)
+
     def test_successful_return_normal_battery(self):
         user = self.service.create_user("Иван", "regular")
         scooter = self.service.create_scooter("Ninebot", 90)
@@ -172,7 +174,7 @@ class TestRentalService(unittest.TestCase):
         self.assertEqual(returned.status, ScooterStatus.AVAILABLE)
         self.assertEqual(returned.charge_level, 60)
         self.assertIsNone(returned.current_user_id)
-        self.assertEqual(len(user.rented_scooter_ids), 0)
+        self.assertEqual(len(self.service.get_user(user.id).rented_scooter_ids), 0)
 
     def test_return_discharges_to_maintenance(self):
         user = self.service.create_user("Иван", "regular")

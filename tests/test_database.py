@@ -1,9 +1,7 @@
 import unittest
-from sqlalchemy import create_engine, event
+from sqlalchemy import event
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-import app.dependencies as deps
-from app.database import Base
+from tests.isolated import isolated_engine
 from app.exceptions import DomainRuleError, NotFoundError
 from app.models import RentalModel, ScooterModel, ScooterStatus, UserModel
 from app.repository import SqlAlchemyRepository
@@ -13,12 +11,7 @@ from app.service import RentalService
 class TestDatabaseRequirements(unittest.TestCase):
 
     def setUp(self):
-        self.engine = create_engine(
-            "sqlite:///:memory:",
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
-        Base.metadata.create_all(self.engine)
+        self.engine = isolated_engine(self)
         self.session_factory = sessionmaker(
             autocommit=False,
             autoflush=False,
@@ -27,11 +20,58 @@ class TestDatabaseRequirements(unittest.TestCase):
         )
         self.repository = SqlAlchemyRepository(session_factory=self.session_factory)
         self.service = RentalService(repository=self.repository)
-        deps._repository = self.repository
-        deps._service = self.service
 
-    def tearDown(self):
-        Base.metadata.drop_all(self.engine)
+    def test_completed_rental_keeps_original_names(self):
+        user = self.service.create_user("Alice")
+        scooter = self.service.create_scooter("Original")
+        self.service.rent_scooter(scooter.id, user.id)
+        self.service.return_scooter(scooter.id)
+        self.service.update_user(user.id, name="Bob")
+        self.service.update_scooter(scooter.id, model="New")
+        trip, = self.service.list_rentals()
+        self.assertEqual(trip.to_dict()["user_name"], "Alice")
+        self.assertEqual(trip.to_dict()["scooter_model"], "Original")
+        self.service.delete_user(user.id)
+        self.service.delete_scooter(scooter.id)
+        deleted, = self.service.list_rentals()
+        self.assertEqual(deleted.to_dict()["user_name"], "Alice")
+        self.assertEqual(deleted.to_dict()["scooter_model"], "Original")
+
+    def test_scooter_filters_run_in_sql(self):
+        self.service.create_scooter("Low", 89)
+        expected = self.service.create_scooter("At limit", 90)
+        busy = self.service.create_scooter("Busy", 100)
+        self.service.rent_scooter(busy.id, self.service.create_user("Alice").id)
+        statements = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(" ".join(statement.lower().split()))
+
+        event.listen(self.engine, "before_cursor_execute", capture)
+        try:
+            rows = self.service.list_scooters("AVAILABLE", 90)
+        finally:
+            event.remove(self.engine, "before_cursor_execute", capture)
+        self.assertEqual([row.id for row in rows], [expected.id])
+        self.assertEqual(len(statements), 1)
+        self.assertNotIn("join users", statements[0])
+        self.assertIn(" where ", statements[0])
+        condition = statements[0].split(" where ", 1)[1]
+        self.assertIn("scooters.status =", condition)
+        self.assertIn("scooters.charge_level >=", condition)
+
+    def test_rental_ids_use_loaded_relationship_only(self):
+        from sqlalchemy.orm.exc import DetachedInstanceError
+
+        user = self.service.create_user("Alice")
+        scooter = self.service.create_scooter("Max")
+        self.service.rent_scooter(scooter.id, user.id)
+        self.assertEqual(user.rented_scooter_ids, [])
+        self.assertEqual(self.service.get_user(user.id).rented_scooter_ids, [scooter.id])
+        with self.session_factory() as session:
+            unloaded = session.get(UserModel, user.id)
+        with self.assertRaises(DetachedInstanceError):
+            _ = unloaded.rented_scooter_ids
 
     def test_related_objects_lifecycle_and_history(self):
         user = self.service.create_user("Дмитрий", "regular")

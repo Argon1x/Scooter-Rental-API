@@ -1,10 +1,9 @@
 import unittest
 
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.accounts import AccountService
-from app.database import Base
+from tests.isolated import isolated_engine
 from app.exceptions import DomainRuleError, LoginTakenError, ValidationError
 from app.repository import SqlAlchemyRepository
 from app.service import RentalService
@@ -12,9 +11,7 @@ from app.service import RentalService
 
 class AccountTests(unittest.TestCase):
     def setUp(self):
-        engine = create_engine("sqlite:///:memory:")
-        self.addCleanup(engine.dispose)
-        Base.metadata.create_all(engine)
+        engine = isolated_engine(self)
         repository = SqlAlchemyRepository(sessionmaker(bind=engine, autoflush=False, expire_on_commit=False))
         self.service = RentalService(repository)
         self.accounts = AccountService(repository, self.service)

@@ -15,7 +15,7 @@ class SqlAlchemyRepository:
         with self._session_factory() as session:
             with session.begin():
                 session.add(user)
-            session.refresh(user)
+            session.refresh(user, attribute_names=["rented_scooters"])
             return user
 
     def find_user_by_login(self, login: str) -> Optional[UserModel]:
@@ -62,13 +62,18 @@ class SqlAlchemyRepository:
                 .first()
             )
 
-    def find_all_scooters(self) -> List[ScooterModel]:
+    def find_all_scooters(
+        self, status: Optional[str] = None, min_charge: Optional[int] = None,
+    ) -> List[ScooterModel]:
         with self._session_factory() as session:
-            return (
-                session.query(ScooterModel)
-                .options(joinedload(ScooterModel.current_user))
-                .all()
-            )
+            query = session.query(ScooterModel)
+            if status is not None:
+                query = query.filter(ScooterModel.status == status)
+            if min_charge is not None:
+                query = query.filter(ScooterModel.charge_level >= min_charge)
+            if status in ("available", "maintenance"):
+                return query.all()
+            return query.options(joinedload(ScooterModel.current_user)).all()
 
     def delete_scooter_by_id(self, scooter_id: int) -> None:
         with self._session_factory() as session:
@@ -79,13 +84,7 @@ class SqlAlchemyRepository:
 
     def find_all_rentals(self, user_id: Optional[int] = None) -> List[RentalModel]:
         with self._session_factory() as session:
-            query = (
-                session.query(RentalModel)
-                .options(
-                    joinedload(RentalModel.user),
-                    joinedload(RentalModel.scooter),
-                )
-            )
+            query = session.query(RentalModel)
             if user_id is not None:
                 query = query.filter(RentalModel.user_id == user_id)
             return query.order_by(RentalModel.id).all()

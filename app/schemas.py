@@ -38,12 +38,12 @@ class UserResponse(BaseModel):
 
 class ScooterCreateRequest(WriteRequest):
     model: str = Field(..., min_length=1)
-    charge_level: int = Field(default=100, ge=0, le=100)
+    charge_level: int = Field(default=100, ge=0, le=100, strict=True)
 
 
 class ScooterUpdateRequest(WriteRequest):
     model: Optional[str] = Field(default=None, min_length=1)
-    charge_level: Optional[int] = Field(default=None, ge=0, le=100)
+    charge_level: Optional[int] = Field(default=None, ge=0, le=100, strict=True)
 
 
 class ScooterResponse(BaseModel):
@@ -66,15 +66,15 @@ class RentalResponse(BaseModel):
 
 
 class RentRequest(WriteRequest):
-    user_id: Optional[int] = Field(default=None, gt=0)
+    user_id: Optional[int] = Field(default=None, gt=0, strict=True)
 
 
 class ReturnRequest(WriteRequest):
-    battery_used: int = Field(default=10, ge=0)
+    battery_used: int = Field(default=10, ge=0, le=100, strict=True)
 
 
 class ChargeRequest(WriteRequest):
-    amount: int = Field(default=50, gt=0)
+    amount: int = Field(default=50, gt=0, strict=True)
 
 
 class OperationResponse(BaseModel):

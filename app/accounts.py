@@ -29,13 +29,18 @@ def normalize_login(login: str) -> str:
 
 
 def password_allowed(password: str) -> bool:
-    return isinstance(password, str) and 8 <= len(password) <= 128 and all(" " <= c <= "~" for c in password)
+    return (
+        isinstance(password, str)
+        and 8 <= len(password) <= 128
+        and not password.isspace()
+        and all(" " <= c <= "~" for c in password)
+    )
 
 
 def prepare_credentials(login: str, password: str) -> tuple[str, str]:
     login = normalize_login(login)
     if not password_allowed(password):
-        raise ValidationError("Пароль должен содержать от 8 до 128 печатных ASCII-символов.")
+        raise ValidationError("Пароль должен содержать от 8 до 128 печатных ASCII-символов и не может состоять только из пробелов.")
     return login, passwords.hash(password)
 
 
