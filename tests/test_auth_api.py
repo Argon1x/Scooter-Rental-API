@@ -45,6 +45,44 @@ class AccountApiTests(unittest.TestCase):
             "POST", "users", 201, body={"name": name, "login": login, "password": password, **fields},
         ).json()
 
+    def test_return_cannot_exceed_charge_or_overflow(self):
+        self.register(self.anna)
+        scooter = self.service.create_scooter("Max", 40)
+        path = f"scooters/{scooter.id}"
+        self.request("POST", path + "/rent", 200, self.anna, {})
+        for used, status in [(2147483648, 400), (True, 400), (-1, 400), (95, 422)]:
+            with self.subTest(used=used):
+                self.request("POST", path + "/return", status, self.anna, {"battery_used": used})
+                current = self.service.get_scooter(scooter.id)
+                self.assertEqual((current.charge_level, current.status), (40, "rented"))
+                trip, = self.service.list_rentals()
+                self.assertEqual((trip.status, trip.battery_used), ("active", 0))
+        result = self.request("POST", path + "/return", 200, self.anna, {"battery_used": 40})
+        self.assertEqual(result.json()["scooter"]["charge_level"], 0)
+
+    def test_boolean_is_not_a_charge(self):
+        self.request("POST", "scooters", 400, self.admin, {"model": "Test", "charge_level": False})
+        scooter = self.service.create_scooter("Max", 70)
+        path = f"scooters/{scooter.id}"
+        self.request("PUT", path, 400, self.admin, {"charge_level": True})
+        self.request("POST", path + "/charge", 400, self.admin, {"amount": True})
+        self.assertEqual(self.service.get_scooter(scooter.id).charge_level, 70)
+
+    def test_null_character_rejected_before_save(self):
+        bad = "A\x00B"
+        self.request("POST", "users", 400, body={"name": bad, "login": self.anna[0], "password": self.password})
+        user = self.register(self.anna, "Alice")
+        self.request("PUT", f"users/{user['id']}", 400, self.anna, {"name": bad})
+        self.request("POST", "scooters", 400, self.admin, {"model": bad})
+        scooter = self.service.create_scooter("Max")
+        self.request("PUT", f"scooters/{scooter.id}", 400, self.admin, {"model": bad})
+        self.assertEqual(self.service.get_user(user["id"]).name, "Alice")
+        self.assertEqual(self.service.get_scooter(scooter.id).model, "Max")
+
+    def test_spaces_only_password_is_rejected(self):
+        self.request("POST", "users", 400, body={"name": "Alice", "login": "alice", "password": " " * 8})
+        self.register(("alice", "a valid pass"), "Alice")
+
     def test_authentication_and_registered_identity(self):
         response = self.request("GET", "users/me", 401)
         self.assertEqual(response.headers["WWW-Authenticate"], 'Basic realm="scooter"')

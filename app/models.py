@@ -58,39 +58,16 @@ class UserModel(Base):
 
     @property
     def rented_scooter_ids(self) -> List[int]:
-        if "rented_scooters" in self.__dict__:
-            return [sc.id for sc in self.rented_scooters]
-        from sqlalchemy.orm import object_session
-        s = object_session(self)
-        if s is not None and s.is_active:
-            try:
-                return [sc.id for sc in self.rented_scooters]
-            except Exception:
-                pass
-        try:
-            from app.dependencies import get_repository
-            fresh = get_repository().find_user_by_id(self.id)
-            if fresh and "rented_scooters" in fresh.__dict__:
-                return [sc.id for sc in fresh.rented_scooters]
-        except Exception:
-            pass
-        return []
+        return [s.id for s in self.rented_scooters]
 
     def can_rent(self) -> bool:
         return len(self.rented_scooter_ids) < self.max_rentals
 
     def to_dict(self) -> Dict[str, Any]:
-        scooters = []
-        if "rented_scooters" in self.__dict__ and self.rented_scooters:
-            scooters = [
-                {
-                    "id": s.id,
-                    "model": s.model,
-                    "charge_level": s.charge_level,
-                    "status": s.status,
-                }
-                for s in self.rented_scooters
-            ]
+        scooters = [
+            {"id": s.id, "model": s.model, "charge_level": s.charge_level, "status": s.status}
+            for s in self.rented_scooters
+        ]
         return {
             "id": self.id,
             "name": self.name,
@@ -194,8 +171,8 @@ class RentalModel(Base):
             "scooter_id": self.scooter_id,
             "status": self.status,
             "battery_used": self.battery_used,
-            "user_name": self.user.name if self.user else self.user_name,
-            "scooter_model": self.scooter.model if self.scooter else self.scooter_model,
+            "user_name": self.user_name,
+            "scooter_model": self.scooter_model,
         }
 
 

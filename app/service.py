@@ -14,6 +14,17 @@ from app.models import (
 from app.repository import SqlAlchemyRepository
 
 
+def clean_label(value: str, field: str) -> str:
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        raise ValidationError(f"{field}: укажите непустую строку без нулевых символов.")
+    return value.strip()
+
+
+def validate_percent(value: int, field: str) -> None:
+    if type(value) is not int or not 0 <= value <= 100:
+        raise ValidationError(f"{field}: требуется целое число от 0 до 100.")
+
+
 class RentalService:
     _sqlite_lock = threading.RLock()
 
@@ -52,8 +63,7 @@ class RentalService:
         self, name: str, user_type: str = "regular", *,
         login: Optional[str] = None, password_hash: Optional[str] = None, role: str = "user",
     ) -> UserModel:
-        if not isinstance(name, str) or not name.strip():
-            raise ValidationError("Имя пользователя должно быть непустой строкой.")
+        name = clean_label(name, "Имя пользователя")
 
         if user_type is None:
             raise ValidationError("Поле 'user_type' не может быть null.")
@@ -67,7 +77,7 @@ class RentalService:
                 f"Неизвестный тип пользователя '{user_type}'. Допустимые типы: 'regular', 'vip'."
             )
 
-        user = create_user_instance(user_id=None, name=name.strip(), user_type=clean_type)
+        user = create_user_instance(user_id=None, name=name, user_type=clean_type)
         user.login = login
         user.password_hash = password_hash
         user.role = role
@@ -92,12 +102,7 @@ class RentalService:
         name: Optional[str] = None,
         user_type: Optional[str] = None,
     ) -> UserModel:
-        clean_name = None
-        if name is not None:
-            if not isinstance(name, str) or not name.strip():
-                raise ValidationError("Имя пользователя должно быть непустой строкой.")
-            clean_name = name.strip()
-
+        clean_name = clean_label(name, "Имя пользователя") if name is not None else None
         clean_type = None
         if user_type is not None:
             if not isinstance(user_type, str):
@@ -140,18 +145,10 @@ class RentalService:
             session.delete(user)
 
     def create_scooter(self, model: str, charge_level: int = 100) -> ScooterModel:
-        if not isinstance(model, str) or not model.strip():
-            raise ValidationError("Модель самоката должна быть непустой строкой.")
-
-        if not isinstance(charge_level, (int, float)) or isinstance(charge_level, bool):
-            raise ValidationError("Уровень заряда должен быть числом.")
-
-        charge_int = int(charge_level)
-        if charge_int < 0 or charge_int > 100:
-            raise ValidationError("Уровень заряда должен быть в диапазоне от 0 до 100.")
-
-        status = ScooterStatus.AVAILABLE.value if charge_int >= 20 else ScooterStatus.MAINTENANCE.value
-        scooter = ScooterModel(model=model.strip(), charge_level=charge_int, status=status)
+        model = clean_label(model, "Модель самоката")
+        validate_percent(charge_level, "Уровень заряда")
+        status = ScooterStatus.AVAILABLE.value if charge_level >= 20 else ScooterStatus.MAINTENANCE.value
+        scooter = ScooterModel(model=model, charge_level=charge_level, status=status)
         return self._repo.save_scooter(scooter)
 
     def get_scooter(self, scooter_id: int) -> ScooterModel:
@@ -165,13 +162,8 @@ class RentalService:
         status: Optional[str] = None,
         min_charge: Optional[int] = None,
     ) -> List[ScooterModel]:
-        scooters = self._repo.find_all_scooters()
-        if status:
-            clean_status = status.strip().lower()
-            scooters = [s for s in scooters if s.status.lower() == clean_status]
-        if min_charge is not None:
-            scooters = [s for s in scooters if s.charge_level >= min_charge]
-        return scooters
+        clean_status = status.strip().lower() if status else None
+        return self._repo.find_all_scooters(status=clean_status, min_charge=min_charge)
 
     def update_scooter(
         self,
@@ -179,27 +171,16 @@ class RentalService:
         model: Optional[str] = None,
         charge_level: Optional[int] = None,
     ) -> ScooterModel:
-        clean_model = None
-        if model is not None:
-            if not isinstance(model, str) or not model.strip():
-                raise ValidationError("Модель самоката должна быть непустой строкой.")
-            clean_model = model.strip()
-
-        clean_charge = None
+        clean_model = clean_label(model, "Модель самоката") if model is not None else None
         if charge_level is not None:
-            if not isinstance(charge_level, (int, float)) or isinstance(charge_level, bool):
-                raise ValidationError("Уровень заряда должен быть числом.")
-            charge_int = int(charge_level)
-            if charge_int < 0 or charge_int > 100:
-                raise ValidationError("Уровень заряда должен быть от 0 до 100.")
-            clean_charge = charge_int
+            validate_percent(charge_level, "Уровень заряда")
 
         with self._lock:
             with self._repo.session_factory() as session:
                 with session.begin():
                     scooter = self._locked_scooter(session, scooter_id)
 
-                    if scooter.status == ScooterStatus.RENTED.value and clean_charge is not None:
+                    if scooter.status == ScooterStatus.RENTED.value and charge_level is not None:
                         raise DomainRuleError(
                             f"Нельзя изменять уровень заряда самоката №{scooter_id}, пока он находится в поездке.",
                             status_code=409,
@@ -208,8 +189,8 @@ class RentalService:
                     if clean_model is not None:
                         scooter.model = clean_model
 
-                    if clean_charge is not None:
-                        scooter.charge_level = clean_charge
+                    if charge_level is not None:
+                        scooter.charge_level = charge_level
                         if scooter.status != ScooterStatus.RENTED.value:
                             if scooter.charge_level < 20:
                                 scooter.status = ScooterStatus.MAINTENANCE.value
@@ -282,8 +263,7 @@ class RentalService:
     def return_scooter(
         self, scooter_id: int, battery_used: int = 10, *, owner_id: Optional[int] = None,
     ) -> ScooterModel:
-        if not isinstance(battery_used, (int, float)) or isinstance(battery_used, bool) or battery_used < 0:
-            raise ValidationError("Расход батареи (battery_used) должен быть неотрицательным числом.")
+        validate_percent(battery_used, "Расход батареи")
 
         with self._lock:
             with self._repo.session_factory() as session:
@@ -299,6 +279,9 @@ class RentalService:
                     if owner_id is not None and scooter.current_user_id != owner_id:
                         raise ForbiddenError()
 
+                    if battery_used > scooter.charge_level:
+                        raise DomainRuleError("Расход превышает заряд самоката на начало поездки.")
+
                     rental = (
                         session.query(RentalModel)
                         .with_for_update()
@@ -307,9 +290,9 @@ class RentalService:
                     )
                     if rental:
                         rental.status = "completed"
-                        rental.battery_used = int(battery_used)
+                        rental.battery_used = battery_used
 
-                    scooter.charge_level = max(0, scooter.charge_level - int(battery_used))
+                    scooter.charge_level -= battery_used
                     scooter.current_user_id = None
                     if scooter.charge_level < 20:
                         scooter.status = ScooterStatus.MAINTENANCE.value
